@@ -29,14 +29,15 @@ def plot_importance(imp):
     setup_plot()
     fig, ax = plt.subplots(figsize=(7, 5.5))
     im = ax.imshow(imp.values, cmap="Blues", aspect="auto")
-    ax.set_xticks(range(imp.shape[1])); ax.set_xticklabels([f"{c} 내 폐업" for c in imp.columns])
+    # 열마다 "N년 안에 폐업했는가"를 맞히는 모델을 따로 학습한 결과
+    ax.set_xticks(range(imp.shape[1])); ax.set_xticklabels([f"{c} 기준 모델" for c in imp.columns])
     ax.set_yticks(range(len(imp))); ax.set_yticklabels(imp.index)
     for i in range(len(imp)):
         for j in range(imp.shape[1]):
             v = imp.iat[i, j]
             ax.text(j, i, f"{v:.3f}\n({rank.iat[i, j]}위)", ha="center", va="center", fontsize=8,
                     color="white" if v > 0.25 else "black")
-    ax.set_title("폐업 판정 기간별 변수 중요도 (LightGBM, 괄호는 순위)")
+    ax.set_title("폐업 판정 기간별 모델의 변수 중요도 (LightGBM, 괄호는 순위)")
     fig.colorbar(im, ax=ax, shrink=0.7)
     fig.tight_layout(); fig.savefig(OUT / "h3_importance_by_horizon.png", bbox_inches="tight"); plt.close(fig)
 
