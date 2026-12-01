@@ -1,104 +1,71 @@
-# -*- coding: utf-8 -*-
-"""
-02_preprocess.py  —  SQL 추출 → 정제 → 타깃 생성 → 파생 변수(경쟁 밀도) → 분석용 테이블 저장
+"""정제 → 좌표 변환 → 타깃(3년 내 폐업) 생성 → 경쟁 밀도 변수 → 분석용 테이블 저장.
 
-★ 실행 전에 할 일
-  01_collect.py의 TEST_MODE 출력에서 실제 컬럼명을 확인하고 아래 COL 딕셔너리를 맞춰 주세요.
-  (API 응답은 영문 코드형 컬럼명일 수 있습니다. 예: LCPMT_YMD = 인허가일자)
+모든 파생 변수는 각 가게의 개업일 기준으로 계산한다(개업 이후 정보 사용 금지).
+기본은 임시 영업(10㎡ 이하 또는 30일 내 폐업)을 제외하며, --include-temp로 포함할 수 있다.
+
+사용법: python src/02_preprocess.py [--include-temp]
 """
 
-from pathlib import Path
+import argparse
 import sqlite3
 
 import numpy as np
 import pandas as pd
 from sklearn.neighbors import BallTree
 
-# ---------------------------------------------------------------- 설정
-# 프로젝트 폴더 기준 경로 (어디서 실행해도 같은 위치를 씀)
-ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
-DB_PATH = DATA_DIR / "restaurant.db"
-RAW_TABLE = "restaurant_raw_csv"   # CSV 전체본(01c). API 수집분으로 하려면 "restaurant_raw"
-OUT_TABLE = "restaurant_features"
+from common import DB_PATH
 
-# 실제 컬럼명으로 바꾸기 (왼쪽 이름은 코드에서 쓰는 이름이니 그대로 두세요)
-COL = {   # 2026-12-01 실제 API 응답으로 확인 완료
-    "mng_no": "MNG_NO",            # 관리번호 (고유키)
-    "open_date": "LCPMT_YMD",      # 인허가일자 (형식: 2026-11-27)
-    "close_date": "CLSBIZ_YMD",    # 폐업일자 (영업 중이면 빈 값)
-    "status": "SALS_STTS_NM",      # 영업상태명 (영업/정상, 폐업, 휴업 등)
-    "biz_type": "BZSTAT_SE_NM",    # 업태구분명 (한식/중식/호프 등)
-    "area": "LCTN_AREA",           # 소재지면적
-    "x": "CRD_INFO_X",             # 좌표 X (EPSG:5174)
-    "y": "CRD_INFO_Y",             # 좌표 Y (EPSG:5174)
-    "address": "ROAD_NM_ADDR",     # 도로명주소
-    "lot_address": "LOTNO_ADDR",   # 지번주소 (도로명주소 없는 옛 기록 보완)
-    "gu": "gu",                    # 01_collect.py에서 붙인 구 이름
+RAW_TABLE = "restaurant_raw_csv"
+COL = {   # 코드에서 쓰는 이름: 원본 컬럼명
+    "mng_no": "MNG_NO", "open_date": "LCPMT_YMD", "close_date": "CLSBIZ_YMD",
+    "status": "SALS_STTS_NM", "biz_type": "BZSTAT_SE_NM", "area": "LCTN_AREA",
+    "x": "CRD_INFO_X", "y": "CRD_INFO_Y", "sido": "sido", "gu": "gu",
 }
 
-DATA_DATE = pd.Timestamp("2026-12-01")   # 데이터 기준일(수집일)
-HORIZON_DAYS = 365 * 3                   # 3년 내 폐업 여부
-MIN_OPEN = pd.Timestamp("2010-01-01")    # 너무 오래된 기록은 제외
-RADIUS_M = 500                           # 경쟁 밀도 반경
-EARTH_R = 6_371_000                      # 지구 반지름(m)
+DATA_DATE = pd.Timestamp("2026-12-01")
+HORIZON_DAYS = 365 * 3
+MIN_OPEN = pd.Timestamp("2010-01-01")
+RADIUS_M = 500
+EARTH_R = 6_371_000
+TEMP_MAX_AREA = 10       # ㎡ 이하는 임시 영업
+TEMP_MAX_DAYS = 30       # 개업 후 이 일수 안에 폐업하면 임시 영업
 
-REGION_FILTER = None   # 예: "서울특별시" → 처음엔 서울만으로 빠르게 시험해 보기
 
-
-# ---------------------------------------------------------------- 1. 추출
 def load_raw():
-    conn = sqlite3.connect(DB_PATH)
     cols = ", ".join(f'"{v}" AS {k}' for k, v in COL.items())
-    df = pd.read_sql(f"SELECT {cols} FROM {RAW_TABLE}", conn)
-    conn.close()
-    return df
+    with sqlite3.connect(DB_PATH) as conn:
+        return pd.read_sql(f"SELECT {cols} FROM {RAW_TABLE}", conn)
 
 
-# ---------------------------------------------------------------- 2. 정제
-def clean(df):
+def to_date(s):
+    """'2026-11-27', '20261127', '', 'None'을 모두 날짜(또는 NaT)로."""
+    return pd.to_datetime(s.astype(str).str.replace("-", "", regex=False).str[:8],
+                          format="%Y%m%d", errors="coerce")
+
+
+def clean(df, exclude_temp=True):
     log = {"원본": len(df)}
-
     df = df.drop_duplicates(subset=["mng_no"])
     log["중복 제거(관리번호)"] = len(df)
 
-    def to_date(s):   # '2026-11-27', '20261127', '', 'None' 모두 처리
-        s = s.astype(str).str.replace("-", "", regex=False).str[:8]
-        return pd.to_datetime(s, format="%Y%m%d", errors="coerce")
-
-    df["open_date"] = to_date(df["open_date"])
-    df["close_date"] = to_date(df["close_date"])
+    df["open_date"], df["close_date"] = to_date(df["open_date"]), to_date(df["close_date"])
     df = df.dropna(subset=["open_date"])
-    log["인허가일자 결측 제거"] = len(df)
+    df = df[~(df["close_date"] < df["open_date"])]
+    df = df[~(df["status"].astype(str).str.contains("폐업") & df["close_date"].isna())]
+    log["날짜 정제"] = len(df)
 
-    # 폐업일이 개업일보다 앞서는 오류 제거
-    bad = df["close_date"].notna() & (df["close_date"] < df["open_date"])
-    df = df[~bad]
-    log["날짜 오류 제거"] = len(df)
+    df["sigungu"] = df["sido"] + " " + df["gu"].fillna("")   # 중구·서구 등은 여러 시도에 있음
 
-    # 상태는 폐업인데 폐업일자가 없으면 타깃을 정할 수 없음 → 제거
-    no_date = df["status"].astype(str).str.contains("폐업") & df["close_date"].isna()
-    df = df[~no_date]
-    log["폐업일자 없는 폐업 제거"] = len(df)
-
-    # 주소 → 시도, 시군구 (도로명주소가 없으면 지번주소 사용)
-    full = df["address"].replace({"": None, "None": None}).fillna(df["lot_address"]).fillna("")
-    addr = full.str.split()
-    df["sido"] = addr.str[0]
-    df["sigungu"] = df["gu"].where(df["gu"].notna(), addr.str[1])
-    if REGION_FILTER:
-        df = df[df["sido"] == REGION_FILTER]
-        log[f"{REGION_FILTER}만 선택"] = len(df)
-
-    # 면적: 숫자로 변환, 0 이하와 극단값(상위 0.5%) 제거
     df["area"] = pd.to_numeric(df["area"], errors="coerce")
-    df = df[df["area"] > 0]
-    df = df[df["area"] <= df["area"].quantile(0.995)]
-    log["면적 이상치 제거"] = len(df)
+    df = df[(df["area"] > 0) & (df["area"] <= df["area"].quantile(0.995))]
+    log["면적 정제"] = len(df)
 
-    # 좌표: 숫자로 변환, 결측 제거
-    df["x"] = pd.to_numeric(df["x"], errors="coerce")
-    df["y"] = pd.to_numeric(df["y"], errors="coerce")
+    if exclude_temp:
+        days_open = (df["close_date"] - df["open_date"]).dt.days
+        df = df[~((df["area"] <= TEMP_MAX_AREA) | (days_open <= TEMP_MAX_DAYS))]
+        log["임시 영업 제외"] = len(df)
+
+    df["x"], df["y"] = pd.to_numeric(df["x"], errors="coerce"), pd.to_numeric(df["y"], errors="coerce")
     df = df.dropna(subset=["x", "y"])
     log["좌표 결측 제거"] = len(df)
 
@@ -106,94 +73,76 @@ def clean(df):
     return df.reset_index(drop=True), log
 
 
-# ---------------------------------------------------------------- 3. 좌표 변환
 def to_latlon(df):
-    """EPSG:5174(중부원점TM) → 위경도(EPSG:4326). Colab에는 pyproj가 기본 설치돼 있음."""
+    """EPSG:5174(중부원점TM) → 위경도. 한국 밖이거나 주소의 시도 중심에서 100km 넘는 좌표는 오류로 제외."""
     from pyproj import Transformer
     tf = Transformer.from_crs("EPSG:5174", "EPSG:4326", always_xy=True)
-    lon, lat = tf.transform(df["x"].values, df["y"].values)
-    df["lat"], df["lon"] = lat, lon
-    # 서울 경계 상자를 벗어나면 좌표 오류로 보고 제거 (서울 가게인데 제주 좌표 등, 실제 5건)
-    ok = df["lat"].between(37.41, 37.72) & df["lon"].between(126.76, 127.19)
-    return df[ok].reset_index(drop=True)
+    df["lon"], df["lat"] = tf.transform(df["x"].values, df["y"].values)
+    ok = df["lat"].between(33, 39) & df["lon"].between(124, 132)
+    med = df[ok].groupby("sido")[["lat", "lon"]].transform("median")
+    km = np.hypot((df["lat"] - med["lat"]) * 111, (df["lon"] - med["lon"]) * 88)
+    return df[ok & (km <= 100)].reset_index(drop=True)
 
 
-# ---------------------------------------------------------------- 4. 타깃
 def make_target(df):
-    # 결과를 아직 모르는 최근 개업분 제외 (관측 기간 3년 확보)
+    """3년 관측이 가능한 2010년 이후 개업분만 남기고 closed_3y를 만든다."""
     cutoff = DATA_DATE - pd.Timedelta(days=HORIZON_DAYS)
     df = df[(df["open_date"] >= MIN_OPEN) & (df["open_date"] <= cutoff)].copy()
-
     days = (df["close_date"] - df["open_date"]).dt.days
-    df["closed_3y"] = (days.notna() & (days <= HORIZON_DAYS)).astype(int)
+    df["closed_3y"] = (days <= HORIZON_DAYS).astype(int)      # 영업 중(NaN)은 0
     df["open_year"] = df["open_date"].dt.year
     df["open_month"] = df["open_date"].dt.month
     return df.reset_index(drop=True)
 
 
-# ---------------------------------------------------------------- 5. 경쟁 밀도 (데이터 누수 없이)
-def add_competition(df, all_df):
-    """각 가게가 '개업한 날' 기준으로 반경 500m 안에
-       - 영업 중이던 같은 업태 가게 수
-       - 영업 중이던 전체 음식점 수
-       - 개업 전 3년 동안 폐업한 주변 가게 수
-       를 계산. 개업 이후의 정보는 쓰지 않음(누수 방지).
-       all_df: 관측 기간과 무관하게 정제된 전체 가게 (최근 개업분 포함, 주변 환경 계산용)"""
-    ref_xy = np.radians(all_df[["lat", "lon"]].values)
-    tree = BallTree(ref_xy, metric="haversine")
+def add_competition(df, all_df, step=20_000):
+    """개업일 기준 반경 500m의 영업 중 가게 수·같은 업태 수와, 개업 전 3년간 폐업 수.
 
+    all_df는 주변 환경 계산용 전체 가게(분석 기간 밖 개업분 포함).
+    도심은 반경 안 가게가 수천 곳이라 step개씩 나눠 계산한다.
+    """
+    tree = BallTree(np.radians(all_df[["lat", "lon"]].values), metric="haversine")
+    ref_open, ref_close = all_df["open_date"].values, all_df["close_date"].values
+    ref_type, no_close = all_df["biz_type"].values, pd.isna(all_df["close_date"].values)
     q_xy = np.radians(df[["lat", "lon"]].values)
-    q_open = df["open_date"].values
-    q_type = df["biz_type"].values
-
-    ref_open = all_df["open_date"].values
-    ref_close = all_df["close_date"].values
-    ref_type = all_df["biz_type"].values
-    no_close = pd.isna(ref_close)
+    q_open, q_type = df["open_date"].values, df["biz_type"].values
 
     same, total, closed_before = [], [], []
-    step = 20_000     # 서울 도심은 반경 500m 안에 수천 곳 → 한 번에 하면 메모리 부족, 나눠서 계산
     for start in range(0, len(df), step):
-        neigh = tree.query_radius(q_xy[start:start + step], r=RADIUS_M / EARTH_R)
-        for j, idx in enumerate(neigh):
-            i = start + j
-            t = q_open[i]
-            t3 = t - np.timedelta64(HORIZON_DAYS, "D")
+        for j, idx in enumerate(tree.query_radius(q_xy[start:start + step], r=RADIUS_M / EARTH_R)):
+            t = q_open[start + j]
             o, c, nc = ref_open[idx], ref_close[idx], no_close[idx]
-
-            alive = (o < t) & (nc | (c > t))                     # 개업일에 영업 중
-            recent_closed = (~nc) & (c <= t) & (c > t3)           # 개업 전 3년 내 폐업
-            same.append(int((alive & (ref_type[idx] == q_type[i])).sum()))
+            alive = (o < t) & (nc | (c > t))
+            recent = ~nc & (c <= t) & (c > t - np.timedelta64(HORIZON_DAYS, "D"))
+            same.append(int((alive & (ref_type[idx] == q_type[start + j])).sum()))
             total.append(int(alive.sum()))
-            closed_before.append(int(recent_closed.sum()))
-        print(f"  경쟁 밀도 계산 {min(start + step, len(df)):,}/{len(df):,}")
+            closed_before.append(int(recent.sum()))
+        print(f"  경쟁 밀도 {min(start + step, len(df)):,}/{len(df):,}")
 
-    df["n_same_500m"] = same
-    df["n_all_500m"] = total
-    df["n_closed_before_500m"] = closed_before
-    df["same_ratio_500m"] = df["n_same_500m"] / df["n_all_500m"].replace(0, np.nan)
-    df["same_ratio_500m"] = df["same_ratio_500m"].fillna(0)
+    df["n_same_500m"], df["n_all_500m"], df["n_closed_before_500m"] = same, total, closed_before
+    df["same_ratio_500m"] = (df["n_same_500m"] / df["n_all_500m"].replace(0, np.nan)).fillna(0)
     return df
 
 
-# ---------------------------------------------------------------- 실행
-if __name__ == "__main__":
-    raw = load_raw()
-    clean_df, log = clean(raw)
-    clean_df = to_latlon(clean_df)
-    log["좌표 변환 후"] = len(clean_df)
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--include-temp", action="store_true", help="임시 영업을 제외하지 않음")
+    args = ap.parse_args()
+    out_table = "restaurant_features_with_temp" if args.include_temp else "restaurant_features"
 
-    model_df = make_target(clean_df)
+    clean_df, log = clean(load_raw(), exclude_temp=not args.include_temp)
+    clean_df = to_latlon(clean_df)
+    log["좌표 오류 제거"] = len(clean_df)
+    model_df = add_competition(make_target(clean_df), clean_df)
     log["분석 대상(2010~관측 3년 확보)"] = len(model_df)
 
-    model_df = add_competition(model_df, clean_df)
-
-    print("단계별 행 수 (보고서 2.1에 그대로 사용)")
     for k, v in log.items():
-        print(f"  {k:>28}: {v:,}")
-    print("\n3년 내 폐업 비율:", round(model_df["closed_3y"].mean(), 3))
+        print(f"  {k:>24}: {v:,}")
+    print(f"3년 내 폐업률: {model_df['closed_3y'].mean():.3f}")
+    with sqlite3.connect(DB_PATH) as conn:
+        model_df.to_sql(out_table, conn, if_exists="replace", index=False)
+    print(f"{out_table} 저장: {len(model_df):,}행")
 
-    conn = sqlite3.connect(DB_PATH)
-    model_df.to_sql(OUT_TABLE, conn, if_exists="replace", index=False)
-    conn.close()
-    print(f"\n{OUT_TABLE} 저장 완료: {len(model_df):,}행")
+
+if __name__ == "__main__":
+    main()

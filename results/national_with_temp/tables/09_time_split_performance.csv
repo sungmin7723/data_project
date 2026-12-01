@@ -1,0 +1,2 @@
+﻿검증 방식,모델,Accuracy,Precision,Recall,F1,ROC-AUC
+시간 분할 (~2020 → 2021~),LightGBM,0.611,0.451,0.571,0.504,0.642

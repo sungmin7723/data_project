@@ -1,0 +1,6 @@
+﻿,0
+결정트리,"{'max_depth': 4, 'min_samples_leaf': 100}"
+로지스틱 회귀,{'logisticregression__C': 1.0}
+랜덤포레스트,"{'max_depth': 20, 'min_samples_leaf': 50}"
+XGBoost,"{'learning_rate': 0.05, 'max_depth': 4}"
+LightGBM,"{'learning_rate': 0.05, 'num_leaves': 31}"
