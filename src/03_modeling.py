@@ -69,20 +69,27 @@ def rate_bar(ax, labels, rates, counts, overall, color, title):
 
 
 # ---------------------------------------------------------------- 1. EDA
+def plot_yearly(df, sv):
+    """위: 3년 내 폐업률(핵심), 아래: 개업 수(참고). 이중 축 대신 두 칸으로 나눈다."""
+    yr = df.groupby("open_year")["closed_3y"].agg(["size", "mean"])
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(8, 5.5), sharex=True,
+                                      gridspec_kw={"height_ratios": [2, 1]})
+    top.plot(yr.index, yr["mean"] * 100, color=C_CLOSE, marker="o", lw=2)
+    top.set_ylim(0, yr["mean"].max() * 120); top.set_ylabel("3년 내 폐업률(%)")
+    for y in (yr["mean"].idxmin(), yr.index.max()):          # 최저 연도와 마지막 연도
+        top.annotate(f"{yr.loc[y, 'mean']:.1%}", (y, yr.loc[y, "mean"] * 100), textcoords="offset points",
+                     xytext=(0, 8), ha="center", fontsize=10, color=C_CLOSE)
+    top.set_title("개업 연도별 3년 내 폐업률")
+    bottom.bar(yr.index, yr["size"], color=C_OPEN, alpha=0.8)
+    bottom.set_ylabel("개업 수"); bottom.set_xlabel("개업연도")
+    bottom.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v / 1000:.0f}천" if v >= 1000 else f"{v:.0f}"))
+    sv.fig(fig, "01_yearly_open_close")
+
+
 def eda(df, sv):
     sv.table(df[NUM_COLS + ["closed_3y"]].describe().T.rename(index=KOR).round(2), "01_descriptive_stats")
 
-    yr = df.groupby("open_year")["closed_3y"].agg(["size", "mean"])
-    fig, ax = plt.subplots(figsize=(8, 4))
-    ax.bar(yr.index, yr["size"], color=C_OPEN, alpha=0.8, label="개업 수")
-    ax.set_ylim(0, yr["size"].max() * 1.3); ax.set_xlabel("개업연도"); ax.set_ylabel("개업 수")
-    ax2 = ax.twinx()
-    ax2.plot(yr.index, yr["mean"] * 100, color=C_CLOSE, marker="o", label="3년 내 폐업률")
-    ax2.set_ylim(0, yr["mean"].max() * 130); ax2.set_ylabel("3년 내 폐업률(%)")
-    ax2.spines["right"].set_visible(True)
-    fig.legend(loc="upper center", ncol=2, bbox_to_anchor=(0.5, 0.9), frameon=False)
-    ax.set_title("연도별 개업 수와 3년 내 폐업률")
-    sv.fig(fig, "01_yearly_open_close")
+    plot_yearly(df, sv)
 
     biz = df.groupby("biz_type")["closed_3y"].agg(["size", "mean"]).query("size >= 100").sort_values("mean")
     sv.table(biz.rename(columns={"size": "가게 수", "mean": "3년 내 폐업률"}), "02_closure_rate_by_biz")
