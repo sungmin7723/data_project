@@ -12,6 +12,8 @@
 - **최근 개업일수록, 직전 3년간 주변 폐업이 많은 곳일수록 위험.** 주변 음식점 수 자체는 다른 조건이 같다면 위험을 낮춤
 - **역 접근성은 서울에서만 유효**: 서울은 역에 가장 가까운 25%의 폐업률이 29.0%, 가장 먼 25%가 34.8%였지만 전국에서는 방향이 없었음
 - **2025년 개업 가게 예측 시연**: 위험 등급 최상위 20%는 최하위 20%보다 지금까지 3.2배 많이 폐업
+- **폐업 판정 기간을 1·2·3·5년으로 바꿔도 면적 1위와 영향 방향은 같음.** 면적 효과는 1년 기준에서 가장 큼(작은 가게 폐업률이 큰 가게의 2.8배)
+- **2024·2025년 개업 약 10만 곳 중 3만 2천~3만 4천 곳(31~34%)이 3년 내 폐업할 것으로 예측**
 - **수요 변수 추가 실험(서울)**: 개업 직전 분기 행정동 음식점 매출을 더해도 ROC-AUC는 0.650 → 0.654로 소폭 상승에 그침
 
 ![변수 중요도](results/national/figures/12_feature_importance.png)
@@ -66,7 +68,9 @@
 │   ├── 03_modeling.py         EDA → K-means → 모델 비교 → 변수 중요도 → 검증
 │   ├── 04_predict_2025.py     2025년 개업 가게 예측 시연
 │   ├── 05_compare_cases.py    4가지 경우 비교
-│   └── 06_seoul_sales.py      보조 분석: 서울 행정동 매출(수요 변수) 추가 실험
+│   ├── 06_seoul_sales.py      보조 분석: 서울 행정동 매출(수요 변수) 추가 실험
+│   ├── 07_forecast_2024_2025.py  2024·2025년 개업 가게 3년 내 폐업 수 예측
+│   └── 08_horizon_sensitivity.py 폐업 판정 기간(1·2·3·5년)별 분석
 ├── data/
 │   ├── station.csv            수도권 역 좌표·개업일
 │   └── station_regional.csv   지방 도시철도 역 좌표·개업일
@@ -76,7 +80,9 @@
 │   ├── seoul/                 서울
 │   ├── seoul_with_temp/       서울, 임시 영업 포함
 │   ├── comparison/            4가지 경우 비교
-│   └── seoul_sales/           행정동 매출 추가 실험
+│   ├── seoul_sales/           행정동 매출 추가 실험
+│   ├── forecast/              2024·2025년 개업 가게 폐업 예측
+│   └── horizon/               폐업 판정 기간별 분석
 └── requirements.txt
 ```
 
@@ -100,6 +106,8 @@ python src/03_modeling.py --table restaurant_features_with_temp --sido 서울특
 
 python src/05_compare_cases.py          # 4가지 경우 비교
 python src/06_seoul_sales.py            # 행정동 매출 추가 실험 (아래 데이터 필요)
+python src/07_forecast_2024_2025.py     # 2024·2025년 개업 가게 폐업 수 예측
+python src/08_horizon_sensitivity.py    # 폐업 판정 기간(1·2·3·5년)별 분석
 ```
 
 `06_seoul_sales.py`는 서울 열린데이터광장의 [서울시 상권분석서비스(추정매출-행정동)](https://data.seoul.go.kr) 2021~2025년 CSV를 `data/raw/seoul_sales/`에, [행정동 경계 GeoJSON](https://github.com/vuski/admdongkor)(ver20230701)을 `data/raw/geo/`에 넣은 뒤 실행합니다.
