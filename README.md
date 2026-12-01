@@ -12,6 +12,7 @@
 - **최근 개업일수록, 직전 3년간 주변 폐업이 많은 곳일수록 위험.** 주변 음식점 수 자체는 다른 조건이 같다면 위험을 낮춤
 - **역 접근성은 서울에서만 유효**: 서울은 역에 가장 가까운 25%의 폐업률이 29.0%, 가장 먼 25%가 34.8%였지만 전국에서는 방향이 없었음
 - **2025년 개업 가게 예측 시연**: 위험 등급 최상위 20%는 최하위 20%보다 지금까지 3.2배 많이 폐업
+- **수요 변수 추가 실험(서울)**: 개업 직전 분기 행정동 음식점 매출을 더해도 ROC-AUC는 0.650 → 0.654로 소폭 상승에 그침
 
 ![변수 중요도](results/national/figures/12_feature_importance.png)
 
@@ -64,7 +65,8 @@
 │   ├── 02_preprocess.py       정제 → 좌표 변환 → 타깃 → 경쟁 밀도 변수
 │   ├── 03_modeling.py         EDA → K-means → 모델 비교 → 변수 중요도 → 검증
 │   ├── 04_predict_2025.py     2025년 개업 가게 예측 시연
-│   └── 05_compare_cases.py    4가지 경우 비교
+│   ├── 05_compare_cases.py    4가지 경우 비교
+│   └── 06_seoul_sales.py      보조 분석: 서울 행정동 매출(수요 변수) 추가 실험
 ├── data/
 │   ├── station.csv            수도권 역 좌표·개업일
 │   └── station_regional.csv   지방 도시철도 역 좌표·개업일
@@ -73,7 +75,8 @@
 │   ├── national_with_temp/    전국, 임시 영업 포함
 │   ├── seoul/                 서울
 │   ├── seoul_with_temp/       서울, 임시 영업 포함
-│   └── comparison/            4가지 경우 비교
+│   ├── comparison/            4가지 경우 비교
+│   └── seoul_sales/           행정동 매출 추가 실험
 └── requirements.txt
 ```
 
@@ -96,7 +99,10 @@ python src/03_modeling.py --table restaurant_features_with_temp --out national_w
 python src/03_modeling.py --table restaurant_features_with_temp --sido 서울특별시 --out seoul_with_temp
 
 python src/05_compare_cases.py          # 4가지 경우 비교
+python src/06_seoul_sales.py            # 행정동 매출 추가 실험 (아래 데이터 필요)
 ```
+
+`06_seoul_sales.py`는 서울 열린데이터광장의 [서울시 상권분석서비스(추정매출-행정동)](https://data.seoul.go.kr) 2021~2025년 CSV를 `data/raw/seoul_sales/`에, [행정동 경계 GeoJSON](https://github.com/vuski/admdongkor)(ver20230701)을 `data/raw/geo/`에 넣은 뒤 실행합니다.
 
 API로 직접 수집하려면 [공공데이터포털](https://www.data.go.kr)에서 인증키를 받아 프로젝트 폴더의 `.env`에 `DATA_GO_KR_KEY=인증키`를 적고 `python src/01_collect.py`를 실행하세요. Google Colab에서는 한글 폰트를 위해 먼저 `!apt-get -qq install fonts-nanum`을 실행하세요.
 
